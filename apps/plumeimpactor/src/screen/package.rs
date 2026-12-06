@@ -106,6 +106,11 @@ impl PackageScreen {
                     let mut package_defaults = SignerOptions::default();
                     package.load_into_signer_options(&mut package_defaults);
                     self.options.app = package_defaults.app;
+                    // Overrides typed for the previous IPA don't apply to the new one;
+                    // clear them so the fields show the new IPA's own values.
+                    self.options.custom_identifier = None;
+                    self.options.custom_name = None;
+                    self.options.custom_version = None;
                     self.package_icon_handle = package
                         .app_icon_data
                         .as_ref()
