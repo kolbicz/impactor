@@ -326,7 +326,7 @@ impl Signer {
                         if !group.starts_with("group.") {
                             continue;
                         }
-                        let mut group_name = format!("{group}.{team_id}");
+                        let mut group_name = with_team_suffix(group, &team_id);
 
                         if is_refresh {
                             group_name = group.clone();
@@ -337,7 +337,8 @@ impl Signer {
                         app_group_ids.push(group_id.application_group);
                     }
 
-                    let default_group = format!("group.{}.{}", id, team_id);
+                    // `id` was already rewritten to end in the team ID, so don't add it twice
+                    let default_group = with_team_suffix(&format!("group.{id}"), &team_id);
                     if !app_group_ids.contains(&default_group) {
                         let default_group_id = session
                             .qh_ensure_app_group(&team_id, &default_group, &default_group)
@@ -354,7 +355,7 @@ impl Signer {
                                 Value::Array(
                                     app_groups
                                         .iter()
-                                        .map(|s| Value::String(format!("{s}.{team_id}")))
+                                        .map(|s| Value::String(with_team_suffix(s, &team_id)))
                                         .collect(),
                                 ),
                             )?;
@@ -731,5 +732,37 @@ impl Signer {
         settings.set_shallow(true);
 
         Ok(settings)
+    }
+}
+
+/// Appends `.{team_id}` unless the identifier already ends with it
+/// (e.g. a bundle ID that was already rewritten, or an IPA signed before).
+fn with_team_suffix(identifier: &str, team_id: &str) -> String {
+    if identifier.ends_with(&format!(".{team_id}")) {
+        identifier.to_string()
+    } else {
+        format!("{identifier}.{team_id}")
+    }
+}
+
+#[cfg(test)]
+mod team_suffix_tests {
+    use super::with_team_suffix;
+
+    #[test]
+    fn adds_suffix_once() {
+        assert_eq!(
+            with_team_suffix("group.cz.kolbi.wqfiles", "LPYXN7JAC8"),
+            "group.cz.kolbi.wqfiles.LPYXN7JAC8"
+        );
+        assert_eq!(
+            with_team_suffix("group.cz.kolbi.wqfiles.LPYXN7JAC8", "LPYXN7JAC8"),
+            "group.cz.kolbi.wqfiles.LPYXN7JAC8"
+        );
+        // a different team's suffix is not ours: still append
+        assert_eq!(
+            with_team_suffix("group.app.AAAAAAAAAA", "LPYXN7JAC8"),
+            "group.app.AAAAAAAAAA.LPYXN7JAC8"
+        );
     }
 }
