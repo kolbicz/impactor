@@ -32,6 +32,17 @@ split-debuginfo = "packed"  # generates a separate *.dwp/*.dSYM so the binary ca
 strip = "symbols"           # See split-debuginfo - allows us to drop the size by ~65%
 incremental = false         # With fat LTO + 1 codegen unit the cache barely helps but costs ~5 GB
 
+# Fast local builds: `make macos PROFILE=fast` (or `cargo build --profile fast`).
+# Optimized like release but without fat LTO / single codegen unit / debuginfo,
+# so full builds use all cores and small changes rebuild incrementally.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+debug = false
+split-debuginfo = "off"
+incremental = true
+
 # Skip debug info for dependencies in dev builds; our own crates keep full debug info.
 [profile.dev.package."*"]
 debug = false

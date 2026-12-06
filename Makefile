@@ -13,10 +13,14 @@ OS := macos
 endif
 endif
 PROFILE ?= debug
+# cargo calls the debug profile "dev" but writes it to target/debug
+CARGO_PROFILE := $(if $(filter debug,$(PROFILE)),dev,$(PROFILE))
 PREFIX ?= /usr/local
 SUFFIX ?= $(OS)-$(ARCH)
 
 BUNDLE ?= 0
+# universal bundles (CI) patch both slices; a local single-arch build patches only its own
+VTOOL_ARCHS := $(if $(filter universal,$(ARCH)),-arch x86_64 -arch arm64,-arch $(ARCH) -replace)
 BIN1 ?=
 BIN2 ?=
 
@@ -45,7 +49,7 @@ clean:
 macos:
 	@mkdir -p dist
 ifeq ($(and $(BIN1),$(BIN2)),)
-	@cargo build --bins --workspace --$(PROFILE)
+	@cargo build --bins --workspace --profile $(CARGO_PROFILE)
 	@cp target/$(PROFILE)/plumeimpactor dist/plumeimpactor-$(SUFFIX)
 	@cp target/$(PROFILE)/plumesign dist/plumesign-$(SUFFIX)
 else
@@ -55,7 +59,7 @@ else
 endif
 ifeq ($(BUNDLE),1)
 	@cp -R package/macos/Impactor.app dist/Impactor.app
-	@vtool -arch x86_64 -arch arm64 -set-build-version 1 10.12 26.0 -output dist/plumeimpactor-$(SUFFIX) dist/plumeimpactor-$(SUFFIX)
+	@vtool $(VTOOL_ARCHS) -set-build-version 1 10.12 26.0 -output dist/plumeimpactor-$(SUFFIX) dist/plumeimpactor-$(SUFFIX)
 	@cp dist/plumeimpactor-$(SUFFIX) dist/Impactor.app/Contents/MacOS/Impactor
 	@chmod +x dist/Impactor.app/Contents/MacOS/Impactor
 	@strip dist/Impactor.app/Contents/MacOS/Impactor
@@ -86,7 +90,7 @@ endif
 	@cp package/linux/$(FLATPAK_BUNDLE_FILENAME) ./dist/$(FLATPAK_BUNDLE_FILENAME)
 	@rm package/linux/$(FLATPAK_BUNDLE_FILENAME)
 endif
-	@cargo build --bins --workspace --$(PROFILE)
+	@cargo build --bins --workspace --profile $(CARGO_PROFILE)
 	@mkdir -p dist
 	@cp target/$(PROFILE)/plumeimpactor ./dist/Impactor-$(SUFFIX)
 	@cp target/$(PROFILE)/plumesign ./dist/plumesign-$(SUFFIX)
@@ -139,7 +143,7 @@ ifeq ($(APPIMAGE),1)
 endif
 
 windows:
-	@cargo build --bins --workspace --$(PROFILE)
+	@cargo build --bins --workspace --profile $(CARGO_PROFILE)
 	@mkdir -p dist
 	@mkdir -p dist/nsis
 	@cp target/$(PROFILE)/plumesign.exe dist/plumesign-$(SUFFIX).exe
