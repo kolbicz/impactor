@@ -54,7 +54,7 @@ pub enum Error {
     Pem(#[from] pem::PemError),
     #[error("X509 certificate error: {0}")]
     X509(#[from] x509_certificate::X509CertificateError),
-    #[error("Reqwest error: {0}")]
+    #[error("Reqwest error: {}", describe_reqwest_error(.0))]
     Reqwest(#[from] reqwest::Error),
     #[error("Anisette error: {0}")]
     Anisette(#[from] omnisette::AnisetteError),
@@ -78,6 +78,15 @@ pub enum Error {
     ProvisioningProfileInvalid(String),
 }
 
+fn describe_reqwest_error(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        let url = error.url().map(|u| u.as_str()).unwrap_or("Apple");
+        format!("{url} stopped responding (timed out). Check your network connection and try again.")
+    } else {
+        error.to_string()
+    }
+}
+
 pub fn client() -> Result<reqwest::Client, Error> {
     const APPLE_ROOT: &[u8] = include_bytes!("./apple_root.der");
     let client = reqwest::ClientBuilder::new()
@@ -86,6 +95,11 @@ pub fn client() -> Result<reqwest::Client, Error> {
         // .danger_accept_invalid_certs(true)
         .http1_title_case_headers()
         .connection_verbose(true)
+        // Without these a stalled connection to Apple hangs for minutes and then
+        // fails with a vague "error decoding response body". read_timeout is an
+        // idle timeout (reset on every chunk), so large responses are unaffected.
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(30))
         .build()?;
 
     Ok(client)
