@@ -94,6 +94,10 @@ pub struct Impactor {
     current_screen: ImpactorScreen,
     previous_screen: Option<Box<ImpactorScreen>>,
     devices: Vec<Device>,
+    /// Every live usbmuxd connection by its id. `devices` merges a phone's USB and
+    /// Wi-Fi connections into one entry, so this is what lets the phone stay listed
+    /// over the remaining link when one of them goes away.
+    usbmuxd_connections: std::collections::HashMap<u32, Device>,
     selected_device: Option<Device>,
     tray: Option<ImpactorTray>,
     main_window: Option<window::Id>,
@@ -168,6 +172,7 @@ impl Impactor {
                 current_screen: ImpactorScreen::Main(general::GeneralScreen::new()),
                 previous_screen: None,
                 devices: Vec::new(),
+                usbmuxd_connections: std::collections::HashMap::new(),
                 selected_device: None,
                 tray: Some(tray),
                 main_window,
@@ -224,6 +229,10 @@ impl Impactor {
                 Task::none()
             }
             Message::DeviceConnected(device) => {
+                if device.usbmuxd_device.is_some() && device.device_id != u32::MAX {
+                    self.usbmuxd_connections
+                        .insert(device.device_id, device.clone());
+                }
                 let selected_before = self.selected_device.clone();
                 let mut devices = std::mem::take(&mut self.devices);
                 devices.push(device.clone());
@@ -270,6 +279,47 @@ impl Impactor {
                 Task::none()
             }
             Message::DeviceDisconnected(id) => {
+                let lost_connection = self.usbmuxd_connections.remove(&id);
+                // Same phone still reachable over its other link (USB or Wi-Fi)?
+                let still_connected = lost_connection.as_ref().and_then(|lost| {
+                    self.usbmuxd_connections
+                        .values()
+                        .find(|other| !lost.udid.is_empty() && other.udid == lost.udid)
+                        .cloned()
+                });
+
+                if let Some(remaining) = still_connected {
+                    // Swap the lost link for the remaining one in place, so the phone
+                    // stays listed and stays selected.
+                    let was_selected =
+                        self.selected_device.as_ref().map(|d| d.device_id) == Some(id);
+                    let mut devices = std::mem::take(&mut self.devices);
+                    for device in devices.iter_mut().filter(|d| d.device_id == id) {
+                        // keep everything else learned about the phone (pairing etc.)
+                        device.device_id = remaining.device_id;
+                        device.usbmuxd_device = remaining.usbmuxd_device.clone();
+                    }
+                    self.devices = plume_utils::deduplicate_devices(devices);
+                    if was_selected {
+                        self.selected_device = self
+                            .devices
+                            .iter()
+                            .find(|d| {
+                                same_device_identity(d, &remaining) && self.device_is_enabled(d)
+                            })
+                            .cloned();
+                        if self.selected_device.is_none() {
+                            // e.g. only the Wi-Fi link is left and Wi-Fi devices are off
+                            self.selected_device = self
+                                .devices
+                                .iter()
+                                .find(|d| self.device_is_enabled(d))
+                                .cloned();
+                        }
+                    }
+                    return Task::none();
+                }
+
                 let udid = self
                     .devices
                     .iter()

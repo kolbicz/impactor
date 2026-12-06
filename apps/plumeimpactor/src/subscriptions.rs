@@ -48,34 +48,62 @@ pub(crate) fn device_listener() -> Subscription<Message> {
                             }
                         }
 
-                        let Ok(mut muxer) = UsbmuxdConnection::default().await else {
-                            return;
-                        };
+                        // Keep listening for the whole app lifetime: if usbmuxd isn't up
+                        // yet, or restarts (sleep/wake, Xcode, Finder), reconnect instead of
+                        // silently missing every later plug/unplug.
+                        let mut known_ids = std::collections::HashSet::<u32>::new();
+                        loop {
+                            if let Ok(mut muxer) = UsbmuxdConnection::default().await {
+                                if let Ok(devices) = muxer.get_devices().await {
+                                    // Send every connection (not deduplicated): the screen
+                                    // merges them and needs each id to track USB and Wi-Fi.
+                                    let device_futures = devices.into_iter().map(Device::new);
+                                    for device in futures::future::join_all(device_futures).await
+                                    {
+                                        known_ids.insert(device.device_id);
+                                        if tx
+                                            .unbounded_send(Message::DeviceConnected(device))
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    }
+                                }
 
-                        if let Ok(devices) = muxer.get_devices().await {
-                            let device_futures = devices.into_iter().map(Device::new);
-                            for device in plume_utils::deduplicate_devices(
-                                futures::future::join_all(device_futures).await,
-                            ) {
-                                let _ = tx.unbounded_send(Message::DeviceConnected(device));
+                                if let Ok(mut stream) = muxer.listen().await {
+                                    while let Some(event) = stream.next().await {
+                                        let msg = match event {
+                                            Ok(UsbmuxdListenEvent::Connected(dev)) => {
+                                                let device = Device::new(dev).await;
+                                                known_ids.insert(device.device_id);
+                                                Message::DeviceConnected(device)
+                                            }
+                                            Ok(UsbmuxdListenEvent::Disconnected(id)) => {
+                                                known_ids.remove(&id);
+                                                Message::DeviceDisconnected(id)
+                                            }
+                                            // a broken stream keeps failing; reconnect
+                                            Err(err) => {
+                                                log::warn!("usbmuxd listen error: {err:?}");
+                                                break;
+                                            }
+                                        };
+                                        if tx.unbounded_send(msg).is_err() {
+                                            return;
+                                        }
+                                    }
+                                }
+                                log::warn!("Lost connection to usbmuxd; reconnecting");
                             }
-                        }
 
-                        let Ok(mut stream) = muxer.listen().await else {
-                            return;
-                        };
-
-                        while let Some(event) = stream.next().await {
-                            let msg = match event {
-                                Ok(UsbmuxdListenEvent::Connected(dev)) => {
-                                    Message::DeviceConnected(Device::new(dev).await)
+                            // Ids don't survive a usbmuxd restart: drop what we listed,
+                            // the reconnect lists the devices again.
+                            for id in known_ids.drain() {
+                                if tx.unbounded_send(Message::DeviceDisconnected(id)).is_err() {
+                                    return;
                                 }
-                                Ok(UsbmuxdListenEvent::Disconnected(id)) => {
-                                    Message::DeviceDisconnected(id)
-                                }
-                                Err(_) => continue,
-                            };
-                            let _ = tx.unbounded_send(msg);
+                            }
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                         }
                     });
                 });

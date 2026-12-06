@@ -427,10 +427,16 @@ impl Device {
     async fn get_values_from_usbmuxd_device(
         device: &UsbmuxdDevice,
     ) -> Result<Value, Error> {
-        let mut lockdown =
-            LockdownClient::connect(&device.to_provider(UsbmuxdAddr::default(), CONNECTION_LABEL))
-                .await?;
-        Ok(lockdown.get_value(None, None).await?)
+        // A Wi-Fi device that stops answering must not stall device discovery.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut lockdown = LockdownClient::connect(
+                &device.to_provider(UsbmuxdAddr::default(), CONNECTION_LABEL),
+            )
+            .await?;
+            Ok(lockdown.get_value(None, None).await?)
+        })
+        .await
+        .map_err(|_| Error::Other("Timed out reading device info".into()))?
     }
 
     pub fn new_tvos(

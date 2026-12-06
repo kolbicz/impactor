@@ -143,8 +143,13 @@ fn device_quality(device: &Device) -> usize {
     if device.pairing_identity.is_some() {
         score += 40;
     }
-    if device.usbmuxd_device.is_some() {
+    if let Some(usbmuxd) = device.usbmuxd_device.as_ref() {
         score += 20;
+        // A phone on USB and Wi-Fi at once shows up twice; keep the USB link,
+        // it is faster and doesn't vanish when the phone goes to sleep.
+        if matches!(usbmuxd.connection_type, Connection::Usb) {
+            score += 1;
+        }
     }
     if device.core_device_authenticated {
         score += 25;
@@ -258,5 +263,43 @@ pub fn format_bytes(bytes: u64) -> String {
         format!("{} KB", bytes / KB)
     } else {
         format!("{} B", bytes)
+    }
+}
+
+#[cfg(test)]
+mod usb_preference_tests {
+    use super::*;
+    use idevice::usbmuxd::UsbmuxdDevice;
+
+    fn phone(id: u32, connection_type: Connection) -> Device {
+        let udid = "00008140-0016599001B8401C".to_string();
+        Device {
+            name: "iPhone".into(),
+            udid: udid.clone(),
+            product_type: Some("iPhone17,2".into()),
+            device_class: Some("iPhone".into()),
+            os_version: Some("27.0".into()),
+            serial_number: None,
+            device_id: id,
+            usbmuxd_device: Some(UsbmuxdDevice { connection_type, udid, device_id: id }),
+            is_mac: false,
+            pairing_address: None,
+            reconnect_address: None,
+            pairing_identity: None,
+            pairing_cache_dir: None,
+            core_device_authenticated: false,
+        }
+    }
+
+    #[test]
+    fn usb_link_wins_in_either_order() {
+        let wifi = || phone(20, Connection::Network("192.168.2.97".parse().unwrap()));
+        let usb = || phone(30, Connection::Usb);
+        for devices in [vec![wifi(), usb()], vec![usb(), wifi()]] {
+            let merged = deduplicate_devices(devices);
+            assert_eq!(merged.len(), 1);
+            assert_eq!(merged[0].device_id, 30);
+            assert!(!merged[0].is_wifi());
+        }
     }
 }
