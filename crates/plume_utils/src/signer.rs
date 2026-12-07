@@ -15,6 +15,11 @@ pub struct Signer {
     certificate: Option<CertificateIdentity>,
     pub options: SignerOptions,
     pub provisioning_files: Vec<MobileProvision>,
+    /// Bundle ID (as in Info.plist) -> App ID registered with Apple. The two differ
+    /// when the original ID belongs to another developer: like Sideloadly, the app
+    /// keeps its bundle ID (so iOS updates the installed app instead of adding a
+    /// second copy) and only the App ID / signature use `<id>.<TEAM_ID>`.
+    app_identifiers: std::collections::HashMap<String, String>,
 }
 
 impl Signer {
@@ -23,6 +28,7 @@ impl Signer {
             certificate,
             options,
             provisioning_files: Vec::new(),
+            app_identifiers: std::collections::HashMap::new(),
         }
     }
 
@@ -71,9 +77,8 @@ impl Signer {
         }
 
         let identifier = bundle.get_bundle_identifier();
-        // The original bundle ID is kept unless the user typed another one. Whether
-        // Apple lets this team use it is only known when registering, see
-        // `claim_bundle_identifier`, which falls back to `<id>.<TEAM_ID>`.
+        // The bundle ID is only changed when the user typed another one; the App ID
+        // registered with Apple is chosen separately, see `resolve_app_identifiers`.
         let _ = team_id;
 
         if let Some(new_identifier) = self.options.custom_identifier.as_ref() {
@@ -245,16 +250,13 @@ impl Signer {
             return Ok(());
         }
 
-        if !is_refresh && self.options.custom_identifier.is_none() {
-            self.claim_bundle_identifier(bundle, session, team_id, platform)
-                .await?;
-        }
-
         let bundles = bundle
             .collect_bundles_sorted()?
             .into_iter()
             .filter(|b| b.bundle_type().should_have_entitlements())
             .collect::<Vec<_>>();
+        self.app_identifiers = resolve_app_identifiers(&bundles, session, team_id, platform).await?;
+        let app_identifiers = Arc::new(self.app_identifiers.clone());
         let signer_settings = &self.options;
 
         let bundle_arc = Arc::new(bundle.clone());
@@ -275,6 +277,7 @@ impl Signer {
             let signer_settings = signer_settings.clone();
             let device_udid = device_udid.clone();
             let certificate_der = certificate_der.clone();
+            let app_identifiers = app_identifiers.clone();
 
             if signer_settings.embedding.single_profile
                 && platform != DeveloperPlatform::Tvos
@@ -296,11 +299,16 @@ impl Signer {
 
                 let macho = plume_core::MachO::new(&bundle_executable_path)?;
 
-                let id = sub_bundle
+                let bundle_id = sub_bundle
                     .get_bundle_identifier()
                     .ok_or_else(|| Error::Other("Failed to get bundle identifier.".into()))?;
+                // the App ID registered with Apple (may differ from the bundle ID)
+                let id = app_identifiers
+                    .get(&bundle_id)
+                    .cloned()
+                    .unwrap_or_else(|| bundle_id.clone());
 
-                let name = sub_bundle.get_bundle_name().unwrap_or_else(|| id.clone());
+                let name = sub_bundle.get_bundle_name().unwrap_or_else(|| bundle_id.clone());
 
                 session
                     .qh_ensure_app_id(&team_id, &name, &id, platform)
@@ -340,7 +348,7 @@ impl Signer {
                         app_group_ids.push(group_id.application_group);
                     }
 
-                    // `id` was already rewritten to end in the team ID, so don't add it twice
+                    // `id` may already end in the team ID, so don't add it twice
                     let default_group = with_team_suffix(&format!("group.{id}"), &team_id);
                     if !app_group_ids.contains(&default_group) {
                         let default_group_id = session
@@ -476,6 +484,8 @@ impl Signer {
             let bundle_id = signed_bundle
                 .get_bundle_identifier()
                 .ok_or_else(|| Error::Other("Signed bundle has no bundle identifier".to_string()))?;
+            // the profile is for the registered App ID, which may differ from the bundle ID
+            let bundle_id = self.app_identifier_for(&bundle_id);
             let profile_path = signed_bundle.bundle_dir().join("embedded.mobileprovision");
             let profile = MobileProvision::load_with_path(profile_path)?;
             let final_entitlements = macho.entitlements().clone().ok_or_else(|| {
@@ -549,6 +559,8 @@ impl Signer {
             let bundle_id = signed_bundle
                 .get_bundle_identifier()
                 .ok_or_else(|| Error::Other("Signable bundle has no bundle identifier".into()))?;
+            // the profile is for the registered App ID, which may differ from the bundle ID
+            let bundle_id = self.app_identifier_for(&bundle_id);
             let executable_name = signed_bundle
                 .get_executable()
                 .ok_or_else(|| Error::Other("Signable bundle has no executable".into()))?;
@@ -665,7 +677,10 @@ impl Signer {
         }
 
         let mut entitlements_xml = entitlements_xml.clone();
-        let bundle_id = bundle.get_bundle_identifier();
+        // the profile is for the registered App ID, which may differ from the bundle ID
+        let bundle_id = bundle
+            .get_bundle_identifier()
+            .map(|bundle_id| self.app_identifier_for(&bundle_id));
         let binary_path = bundle
             .get_executable()
             .map(|executable| bundle.bundle_dir().join(executable));
@@ -739,69 +754,55 @@ impl Signer {
 }
 
 impl Signer {
-    /// Keep the app's original bundle ID if this team can register it. Bundle IDs are
-    /// unique across all Apple developer accounts, so another developer's app (e.g. a
-    /// third-party IPA) usually can't keep its ID; then fall back to `<id>.<TEAM_ID>`
-    /// for the app and its extensions. Only the main app ID is probed, so a refused ID
-    /// doesn't cost extension App IDs (free accounts get 10 per week).
-    async fn claim_bundle_identifier(
-        &mut self,
-        bundle: &Bundle,
-        session: &DeveloperSession,
-        team_id: &String,
-        platform: DeveloperPlatform,
-    ) -> Result<(), Error> {
-        let Some(original) = bundle.get_bundle_identifier() else {
-            return Ok(());
-        };
-
-        let keep_original = if session
-            .qh_get_app_id(team_id, &original, platform)
-            .await?
-            .is_some()
-        {
-            true
-        } else {
-            let name = bundle.get_bundle_name().unwrap_or_else(|| original.clone());
-            match session
-                .qh_add_app_id(team_id, &name, &original, platform)
-                .await
-            {
-                Ok(_) => true,
-                Err(error) if is_identifier_unavailable(&error) => {
-                    log::info!("Bundle ID {original} is not available to team {team_id}: {error}");
-                    false
-                }
-                Err(error) => return Err(error.into()),
-            }
-        };
-
-        if keep_original {
-            self.options.custom_identifier = Some(original);
-            return Ok(());
-        }
-
-        let suffixed = with_team_suffix(&original, team_id);
-        for embedded_bundle in bundle
-            .collect_bundles_sorted()?
-            .into_iter()
-            .filter(|b| b.bundle_type().should_have_entitlements())
-        {
-            embedded_bundle.set_matching_identifier(&original, &suffixed)?;
-        }
-        self.options.custom_identifier = Some(suffixed);
-        Ok(())
+    /// The App ID a bundle is signed for: its registered App ID if it differs from
+    /// the bundle ID, otherwise the bundle ID itself.
+    fn app_identifier_for(&self, bundle_id: &str) -> String {
+        self.app_identifiers
+            .get(bundle_id)
+            .cloned()
+            .unwrap_or_else(|| bundle_id.to_string())
     }
 }
 
-/// Apple's answer when a bundle ID belongs to another team
-/// ("An App ID with Identifier '…' is not available").
-fn is_identifier_unavailable(error: &plume_core::Error) -> bool {
-    matches!(
-        error,
-        plume_core::Error::DeveloperApi { result_code, message, .. }
-            if *result_code == 9401 || message.to_lowercase().contains("not available")
-    )
+/// Picks the App ID to register for each bundle, without touching the bundle ID:
+/// the bundle ID itself if this team already has that App ID, otherwise
+/// `<bundle ID>.<TEAM_ID>` (registered later if missing). Bundle IDs are unique
+/// across all developers, so another developer's ID can't be registered; Sideloadly
+/// uses the same `<id>.<TEAM_ID>` scheme, so App IDs it created are reused.
+async fn resolve_app_identifiers(
+    bundles: &[Bundle],
+    session: &DeveloperSession,
+    team_id: &String,
+    platform: DeveloperPlatform,
+) -> Result<std::collections::HashMap<String, String>, Error> {
+    let registered: std::collections::HashSet<String> = session
+        .qh_list_app_ids(team_id, platform)
+        .await?
+        .app_ids
+        .into_iter()
+        .map(|app_id| app_id.identifier)
+        .collect();
+
+    Ok(bundles
+        .iter()
+        .filter_map(|bundle| bundle.get_bundle_identifier())
+        .map(|bundle_id| {
+            let app_id = pick_app_identifier(&bundle_id, team_id, &registered);
+            (bundle_id, app_id)
+        })
+        .collect())
+}
+
+fn pick_app_identifier(
+    bundle_id: &str,
+    team_id: &str,
+    registered: &std::collections::HashSet<String>,
+) -> String {
+    if registered.contains(bundle_id) {
+        bundle_id.to_string()
+    } else {
+        with_team_suffix(bundle_id, team_id)
+    }
 }
 
 /// Appends `.{team_id}` unless the identifier already ends with it
@@ -837,28 +838,27 @@ mod team_suffix_tests {
 }
 
 #[cfg(test)]
-mod identifier_unavailable_tests {
-    use super::is_identifier_unavailable;
-
-    fn api_error(result_code: i64, message: &str) -> plume_core::Error {
-        plume_core::Error::DeveloperApi {
-            url: String::new(),
-            result_code,
-            http_code: None,
-            message: message.into(),
-        }
-    }
+mod app_identifier_tests {
+    use super::pick_app_identifier;
+    use std::collections::HashSet;
 
     #[test]
-    fn recognizes_taken_bundle_ids_only() {
-        assert!(is_identifier_unavailable(&api_error(
-            9401,
-            "An App ID with Identifier 'com.example.app' is not available. Please enter a different string."
-        )));
-        assert!(is_identifier_unavailable(&api_error(1, "… is not available …")));
-        assert!(!is_identifier_unavailable(&api_error(
-            9999,
-            "You have reached the maximum number of App IDs"
-        )));
+    fn keeps_registered_ids_and_suffixes_others() {
+        let registered: HashSet<String> =
+            ["cz.kolbi.wanotify".to_string(), "com.google.ios.youtube.LPYXN7JAC8".to_string()]
+                .into_iter()
+                .collect();
+        // already ours: used as is
+        assert_eq!(pick_app_identifier("cz.kolbi.wanotify", "LPYXN7JAC8", &registered), "cz.kolbi.wanotify");
+        // someone else's / not registered: team suffix, reusing Sideloadly's App ID
+        assert_eq!(
+            pick_app_identifier("com.google.ios.youtube", "LPYXN7JAC8", &registered),
+            "com.google.ios.youtube.LPYXN7JAC8"
+        );
+        // bundle ID that already carries the suffix (older Impactor installs)
+        assert_eq!(
+            pick_app_identifier("com.spotify.client.LPYXN7JAC8", "LPYXN7JAC8", &registered),
+            "com.spotify.client.LPYXN7JAC8"
+        );
     }
 }

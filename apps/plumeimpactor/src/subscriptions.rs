@@ -664,13 +664,18 @@ pub(crate) async fn run_installation(
                     .map_err(|e| format!("Install error: {}", e))?;
 
                     if options.app.supports_pairing_file() {
-                        if let (Some(custom_identifier), Some(pairing_file_bundle_path)) = (
-                            options.custom_identifier.as_ref(),
+                        // the installed app's bundle ID: a typed custom one, else the IPA's own
+                        let installed_identifier = options
+                            .custom_identifier
+                            .clone()
+                            .or_else(|| package_file.get_bundle_identifier());
+                        if let (Some(installed_identifier), Some(pairing_file_bundle_path)) = (
+                            installed_identifier.as_ref(),
                             options.app.pairing_file_path(),
                         ) {
                             let _ = dev
                                 .install_pairing_record(
-                                    custom_identifier,
+                                    installed_identifier,
                                     &pairing_file_bundle_path,
                                 )
                                 .await;
