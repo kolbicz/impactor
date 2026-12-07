@@ -49,6 +49,8 @@ pub struct PackageScreen {
     package_icon_handle: Option<image::Handle>,
     custom_icon_path: Option<PathBuf>,
     custom_icon_handle: Option<image::Handle>,
+    /// Clear the added tweaks when another IPA is dropped here (app setting).
+    pub reset_tweaks_on_new_ipa: bool,
 }
 
 impl PackageScreen {
@@ -67,6 +69,7 @@ impl PackageScreen {
             package_icon_handle,
             custom_icon_path,
             custom_icon_handle,
+            reset_tweaks_on_new_ipa: true,
         }
     }
 
@@ -112,6 +115,9 @@ impl PackageScreen {
                     self.options.custom_identifier = None;
                     self.options.custom_name = None;
                     self.options.custom_version = None;
+                    if self.reset_tweaks_on_new_ipa {
+                        self.options.tweaks = None;
+                    }
                     self.package_icon_handle = package
                         .app_icon_data
                         .as_ref()

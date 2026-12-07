@@ -595,13 +595,23 @@ impl Impactor {
                     let task = screen.update(msg.clone()).map(Message::MainScreen);
 
                     if let general::Message::NavigateToInstaller(package) = msg {
-                        if let Some(previous) = self.last_installer.take()
-                            && let Some(previous_package) = previous.selected_package
+                        let previous = self.last_installer.take();
+                        let previous_tweaks =
+                            previous.as_ref().and_then(|p| p.options.tweaks.clone());
+                        if let Some(previous_package) =
+                            previous.and_then(|previous| previous.selected_package)
                         {
                             previous_package.remove_package_stage();
                         }
                         let mut options = SignerOptions::default();
                         package.load_into_signer_options(&mut options);
+                        let reset_tweaks = self
+                            .account_store
+                            .as_ref()
+                            .is_none_or(|store| store.reset_tweaks_on_new_ipa());
+                        if !reset_tweaks {
+                            options.tweaks = previous_tweaks;
+                        }
                         let installer = package::PackageScreen::new(Some(package), options);
                         self.last_installer = Some(installer.clone());
                         self.current_screen = ImpactorScreen::Installer(installer);
@@ -712,6 +722,14 @@ impl Impactor {
                                     log::error!(
                                         "Failed to persist IPA retention preference: {err}"
                                     );
+                                }
+                            }
+                            Task::none()
+                        }
+                        settings::Message::ToggleResetTweaks(reset) => {
+                            if let Some(store) = &mut self.account_store {
+                                if let Err(err) = store.set_reset_tweaks_on_new_ipa_sync(reset) {
+                                    log::error!("Failed to persist tweak reset preference: {err}");
                                 }
                             }
                             Task::none()
@@ -827,6 +845,10 @@ impl Impactor {
                             self.start_installation_task()
                         }
                         _ => {
+                            screen.reset_tweaks_on_new_ipa = self
+                                .account_store
+                                .as_ref()
+                                .is_none_or(|store| store.reset_tweaks_on_new_ipa());
                             let task = screen.update(msg).map(Message::InstallerScreen);
                             self.last_installer = Some(screen.clone());
                             task

@@ -23,6 +23,9 @@ pub struct AccountStore {
     remember_last_ipa: bool,
     #[serde(default)]
     auto_return_after_success: bool,
+    /// Keep the added tweaks when another IPA is loaded (default: clear them).
+    #[serde(default)]
+    keep_tweaks_on_new_ipa: bool,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -188,6 +191,15 @@ impl AccountStore {
         self.save_sync()
     }
 
+    pub fn reset_tweaks_on_new_ipa(&self) -> bool {
+        !self.keep_tweaks_on_new_ipa
+    }
+
+    pub fn set_reset_tweaks_on_new_ipa_sync(&mut self, reset: bool) -> Result<(), Error> {
+        self.keep_tweaks_on_new_ipa = !reset;
+        self.save_sync()
+    }
+
     pub fn set_auto_return_after_success_sync(&mut self, enabled: bool) -> Result<(), Error> {
         self.auto_return_after_success = enabled;
         self.save_sync()
@@ -267,5 +279,26 @@ impl AccountStore {
     pub fn remove_refresh_device_sync(&mut self, udid: &str) -> Result<(), Error> {
         self.refreshes.remove(udid);
         self.save_sync()
+    }
+}
+
+#[cfg(test)]
+mod reset_tweaks_tests {
+    use super::AccountStore;
+
+    #[test]
+    fn existing_settings_reset_tweaks_by_default() {
+        let store: AccountStore =
+            serde_json::from_str(r#"{"selected_account":null,"accounts":{}}"#).unwrap();
+        assert!(store.reset_tweaks_on_new_ipa());
+    }
+
+    #[test]
+    fn setting_round_trips() {
+        let mut store = AccountStore::default();
+        store.set_reset_tweaks_on_new_ipa_sync(false).ok(); // no path: nothing written
+        let json = serde_json::to_string(&store).unwrap();
+        let loaded: AccountStore = serde_json::from_str(&json).unwrap();
+        assert!(!loaded.reset_tweaks_on_new_ipa());
     }
 }

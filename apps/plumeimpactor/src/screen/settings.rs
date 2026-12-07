@@ -33,6 +33,7 @@ pub enum Message {
     ToggleDisableLocal(bool),
     ToggleRememberLastIpa(bool),
     ToggleAutoReturn(bool),
+    ToggleResetTweaks(bool),
     SelectLocale(Option<String>),
 }
 
@@ -97,6 +98,7 @@ impl SettingsScreen {
             Message::ToggleDisableLocal(_) => Task::none(),
             Message::ToggleRememberLastIpa(_) => Task::none(),
             Message::ToggleAutoReturn(_) => Task::none(),
+            Message::ToggleResetTweaks(_) => Task::none(),
             Message::SelectTeam(_, _) => Task::none(),
             Message::SelectLocale(_) => Task::none(),
             _ => Task::none(),
@@ -240,6 +242,9 @@ impl SettingsScreen {
             checkbox(store.auto_return_after_success())
                 .label(t!("settings_auto_return"))
                 .on_toggle(Message::ToggleAutoReturn),
+            checkbox(store.reset_tweaks_on_new_ipa())
+                .label(t!("settings_reset_tweaks"))
+                .on_toggle(Message::ToggleResetTweaks),
         ]
         .spacing(appearance::THEME_PADDING)
         .into()

@@ -83,6 +83,7 @@ settings_disable_local = "Disable this Mac (local device)"
 settings_workflow = "After installation:"
 settings_remember_last_ipa = "Remember last IPA"
 settings_auto_return = "Return automatically after a successful install"
+settings_reset_tweaks = "Reset tweaks when loading a new IPA"
 no_device = "No Device"
 this_mac = "This Mac"
 
