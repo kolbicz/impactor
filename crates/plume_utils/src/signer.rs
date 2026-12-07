@@ -71,12 +71,10 @@ impl Signer {
         }
 
         let identifier = bundle.get_bundle_identifier();
-
-        if self.options.mode != SignerMode::Adhoc && self.options.custom_identifier.is_none() {
-            if let (Some(identifier), Some(team_id)) = (identifier.as_ref(), team_id.as_ref()) {
-                self.options.custom_identifier = Some(format!("{identifier}.{team_id}"));
-            }
-        }
+        // The original bundle ID is kept unless the user typed another one. Whether
+        // Apple lets this team use it is only known when registering, see
+        // `claim_bundle_identifier`, which falls back to `<id>.<TEAM_ID>`.
+        let _ = team_id;
 
         if let Some(new_identifier) = self.options.custom_identifier.as_ref() {
             if let Some(orig_identifier) = identifier {
@@ -245,6 +243,11 @@ impl Signer {
     ) -> Result<(), Error> {
         if self.options.mode != SignerMode::Pem {
             return Ok(());
+        }
+
+        if !is_refresh && self.options.custom_identifier.is_none() {
+            self.claim_bundle_identifier(bundle, session, team_id, platform)
+                .await?;
         }
 
         let bundles = bundle
@@ -735,6 +738,72 @@ impl Signer {
     }
 }
 
+impl Signer {
+    /// Keep the app's original bundle ID if this team can register it. Bundle IDs are
+    /// unique across all Apple developer accounts, so another developer's app (e.g. a
+    /// third-party IPA) usually can't keep its ID; then fall back to `<id>.<TEAM_ID>`
+    /// for the app and its extensions. Only the main app ID is probed, so a refused ID
+    /// doesn't cost extension App IDs (free accounts get 10 per week).
+    async fn claim_bundle_identifier(
+        &mut self,
+        bundle: &Bundle,
+        session: &DeveloperSession,
+        team_id: &String,
+        platform: DeveloperPlatform,
+    ) -> Result<(), Error> {
+        let Some(original) = bundle.get_bundle_identifier() else {
+            return Ok(());
+        };
+
+        let keep_original = if session
+            .qh_get_app_id(team_id, &original, platform)
+            .await?
+            .is_some()
+        {
+            true
+        } else {
+            let name = bundle.get_bundle_name().unwrap_or_else(|| original.clone());
+            match session
+                .qh_add_app_id(team_id, &name, &original, platform)
+                .await
+            {
+                Ok(_) => true,
+                Err(error) if is_identifier_unavailable(&error) => {
+                    log::info!("Bundle ID {original} is not available to team {team_id}: {error}");
+                    false
+                }
+                Err(error) => return Err(error.into()),
+            }
+        };
+
+        if keep_original {
+            self.options.custom_identifier = Some(original);
+            return Ok(());
+        }
+
+        let suffixed = with_team_suffix(&original, team_id);
+        for embedded_bundle in bundle
+            .collect_bundles_sorted()?
+            .into_iter()
+            .filter(|b| b.bundle_type().should_have_entitlements())
+        {
+            embedded_bundle.set_matching_identifier(&original, &suffixed)?;
+        }
+        self.options.custom_identifier = Some(suffixed);
+        Ok(())
+    }
+}
+
+/// Apple's answer when a bundle ID belongs to another team
+/// ("An App ID with Identifier '…' is not available").
+fn is_identifier_unavailable(error: &plume_core::Error) -> bool {
+    matches!(
+        error,
+        plume_core::Error::DeveloperApi { result_code, message, .. }
+            if *result_code == 9401 || message.to_lowercase().contains("not available")
+    )
+}
+
 /// Appends `.{team_id}` unless the identifier already ends with it
 /// (e.g. a bundle ID that was already rewritten, or an IPA signed before).
 fn with_team_suffix(identifier: &str, team_id: &str) -> String {
@@ -764,5 +833,32 @@ mod team_suffix_tests {
             with_team_suffix("group.app.AAAAAAAAAA", "LPYXN7JAC8"),
             "group.app.AAAAAAAAAA.LPYXN7JAC8"
         );
+    }
+}
+
+#[cfg(test)]
+mod identifier_unavailable_tests {
+    use super::is_identifier_unavailable;
+
+    fn api_error(result_code: i64, message: &str) -> plume_core::Error {
+        plume_core::Error::DeveloperApi {
+            url: String::new(),
+            result_code,
+            http_code: None,
+            message: message.into(),
+        }
+    }
+
+    #[test]
+    fn recognizes_taken_bundle_ids_only() {
+        assert!(is_identifier_unavailable(&api_error(
+            9401,
+            "An App ID with Identifier 'com.example.app' is not available. Please enter a different string."
+        )));
+        assert!(is_identifier_unavailable(&api_error(1, "… is not available …")));
+        assert!(!is_identifier_unavailable(&api_error(
+            9999,
+            "You have reached the maximum number of App IDs"
+        )));
     }
 }
