@@ -77,9 +77,19 @@ impl Signer {
         }
 
         let identifier = bundle.get_bundle_identifier();
-        // The bundle ID is only changed when the user typed another one; the App ID
-        // registered with Apple is chosen separately, see `resolve_app_identifiers`.
-        let _ = team_id;
+        // The bundle ID is only changed when the user typed another one or asked for
+        // the team ID to be appended; the App ID registered with Apple is chosen
+        // separately, see `resolve_app_identifiers`.
+        if self.options.append_team_id && self.options.mode != SignerMode::Adhoc {
+            if let (Some(original), Some(team_id)) = (identifier.as_ref(), team_id.as_ref()) {
+                let base = self
+                    .options
+                    .custom_identifier
+                    .clone()
+                    .unwrap_or_else(|| original.clone());
+                self.options.custom_identifier = Some(with_team_suffix(&base, team_id));
+            }
+        }
 
         if let Some(new_identifier) = self.options.custom_identifier.as_ref() {
             if let Some(orig_identifier) = identifier {

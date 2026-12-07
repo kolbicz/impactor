@@ -32,6 +32,9 @@ pub struct SignArgs {
     /// Custom bundle identifier to set
     #[arg(long = "custom-identifier", value_name = "BUNDLE_ID")]
     pub bundle_identifier: Option<String>,
+    /// Append the team ID to the bundle ID (installs as a separate app)
+    #[arg(long = "append-team-id")]
+    pub append_team_id: bool,
     /// Custom bundle name to set
     #[arg(long = "custom-name", value_name = "NAME")]
     pub name: Option<String>,
@@ -68,6 +71,7 @@ pub async fn execute(args: SignArgs) -> Result<()> {
         custom_name: args.name,
         custom_version: args.version,
         tweaks: args.tweaks,
+        append_team_id: args.append_team_id,
         ..Default::default()
     };
 

@@ -24,6 +24,7 @@ pub enum Message {
     ToggleLiquidGlass(bool),
     ToggleRefresh(bool),
     ToggleElleKit(bool),
+    ToggleAppendTeamId(bool),
     UpdateSignerMode(SignerMode),
     UpdateInstallMode(SignerInstallMode),
     AddTweak,
@@ -195,6 +196,10 @@ impl PackageScreen {
             }
             Message::ToggleRefresh(value) => {
                 self.options.refresh = value;
+                Task::none()
+            }
+            Message::ToggleAppendTeamId(value) => {
+                self.options.append_team_id = value;
                 Task::none()
             }
             Message::ToggleElleKit(value) => {
@@ -457,6 +462,9 @@ impl PackageScreen {
             checkbox(self.options.features.support_ellekit)
                 .label(t!("options_ellekit"))
                 .on_toggle(Message::ToggleElleKit),
+            checkbox(self.options.append_team_id)
+                .label(t!("options_append_team_id"))
+                .on_toggle(Message::ToggleAppendTeamId),
             checkbox(self.options.refresh)
                 .label(t!("options_auto_refresh"))
                 .on_toggle(Message::ToggleRefresh),

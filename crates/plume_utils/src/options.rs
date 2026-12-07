@@ -26,6 +26,10 @@ pub struct SignerOptions {
     pub app: SignerApp,
     /// Apply autorefresh
     pub refresh: bool,
+    /// Append `.<TEAM_ID>` to the bundle ID (the old behaviour). Off by default: the
+    /// bundle ID is kept and only the App ID registered with Apple gets the suffix
+    /// when needed, so the app updates an existing install instead of adding a copy.
+    pub append_team_id: bool,
 }
 
 impl Default for SignerOptions {
@@ -43,6 +47,7 @@ impl Default for SignerOptions {
             tweaks: None,
             app: SignerApp::Default,
             refresh: false,
+            append_team_id: false,
         }
     }
 }
