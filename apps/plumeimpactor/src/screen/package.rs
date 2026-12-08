@@ -94,6 +94,22 @@ impl PackageScreen {
     pub fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::PackageDropped(path) => {
+                // Tweaks (.dylib / .deb, like "Add Tweak") dropped here join the tweak list.
+                let is_tweak = path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        extension.eq_ignore_ascii_case("dylib")
+                            || extension.eq_ignore_ascii_case("deb")
+                    });
+                if is_tweak && path.is_file() {
+                    let tweaks = self.options.tweaks.get_or_insert_with(Vec::new);
+                    if !tweaks.contains(&path) {
+                        tweaks.push(path);
+                    }
+                    return Task::none();
+                }
+
                 let is_package = path
                     .extension()
                     .and_then(|extension| extension.to_str())
