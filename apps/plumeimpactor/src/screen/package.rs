@@ -411,9 +411,15 @@ impl PackageScreen {
             ]
             .spacing(8),
             text(t!("options_ipa_file")).size(12),
-            text(source_file).size(14).width(Fill),
+            text(source_file)
+                .size(14)
+                .width(Fill)
+                .wrapping(text::Wrapping::WordOrGlyph),
             text(t!("options_ipa_path")).size(12),
-            text(source_path).size(11).width(Fill),
+            text(source_path)
+                .size(11)
+                .width(Fill)
+                .wrapping(text::Wrapping::WordOrGlyph),
             text(t!("options_identifier")).size(12),
             text_input(
                 "com.example.app",
