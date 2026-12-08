@@ -26,6 +26,9 @@ pub struct AccountStore {
     /// Keep the added tweaks when another IPA is loaded (default: clear them).
     #[serde(default)]
     keep_tweaks_on_new_ipa: bool,
+    /// Last state of the installer's "Append Team ID to Bundle ID" checkbox.
+    #[serde(default)]
+    append_team_id: bool,
     #[serde(skip)]
     path: Option<PathBuf>,
 }
@@ -191,6 +194,15 @@ impl AccountStore {
         self.save_sync()
     }
 
+    pub fn append_team_id(&self) -> bool {
+        self.append_team_id
+    }
+
+    pub fn set_append_team_id_sync(&mut self, append: bool) -> Result<(), Error> {
+        self.append_team_id = append;
+        self.save_sync()
+    }
+
     pub fn reset_tweaks_on_new_ipa(&self) -> bool {
         !self.keep_tweaks_on_new_ipa
     }
@@ -291,6 +303,18 @@ mod reset_tweaks_tests {
         let store: AccountStore =
             serde_json::from_str(r#"{"selected_account":null,"accounts":{}}"#).unwrap();
         assert!(store.reset_tweaks_on_new_ipa());
+    }
+
+    #[test]
+    fn append_team_id_is_off_by_default_and_round_trips() {
+        let store: AccountStore =
+            serde_json::from_str(r#"{"selected_account":null,"accounts":{}}"#).unwrap();
+        assert!(!store.append_team_id());
+        let mut store = store;
+        store.set_append_team_id_sync(true).ok(); // no path: nothing written
+        let loaded: AccountStore =
+            serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
+        assert!(loaded.append_team_id());
     }
 
     #[test]

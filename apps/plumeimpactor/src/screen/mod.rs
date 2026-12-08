@@ -609,6 +609,10 @@ impl Impactor {
                             .account_store
                             .as_ref()
                             .is_none_or(|store| store.reset_tweaks_on_new_ipa());
+                        options.append_team_id = self
+                            .account_store
+                            .as_ref()
+                            .is_some_and(|store| store.append_team_id());
                         if !reset_tweaks {
                             options.tweaks = previous_tweaks;
                         }
@@ -845,6 +849,15 @@ impl Impactor {
                             self.start_installation_task()
                         }
                         _ => {
+                            if let package::Message::ToggleAppendTeamId(append) = msg {
+                                if let Some(store) = &mut self.account_store {
+                                    if let Err(err) = store.set_append_team_id_sync(append) {
+                                        log::error!(
+                                            "Failed to persist append team ID preference: {err}"
+                                        );
+                                    }
+                                }
+                            }
                             screen.reset_tweaks_on_new_ipa = self
                                 .account_store
                                 .as_ref()
