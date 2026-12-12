@@ -603,18 +603,14 @@ impl Signer {
 
             let mut effective_profile = matching_profile.clone();
             effective_profile.merge_entitlements(binary_path.clone(), &bundle_id)?;
-            let final_entitlements = if self.options.embedding.single_profile {
-                self.options
-                    .custom_entitlements
-                    .as_ref()
-                    .map(|path| {
-                        let value = Value::from_file(path)?;
-                        value.as_dictionary().cloned().ok_or_else(|| {
-                            Error::Other("Custom entitlements file is not a dictionary".to_string())
-                        })
-                    })
-                    .transpose()?
-                    .unwrap_or_else(|| effective_profile.entitlements().clone())
+            let is_main = signed_bundle.bundle_dir() == bundle.bundle_dir();
+            let final_entitlements = if let Some(path) = self.custom_entitlements_for(is_main) {
+                Value::from_file(path)?
+                    .as_dictionary()
+                    .cloned()
+                    .ok_or_else(|| {
+                        Error::Other("Custom entitlements file is not a dictionary".to_string())
+                    })?
             } else {
                 effective_profile.entitlements().clone()
             };
@@ -641,6 +637,7 @@ impl Signer {
             return Ok(());
         }
 
+        let main_bundle_dir = bundle.bundle_dir().to_path_buf();
         let bundles = bundle.collect_bundles_sorted()?;
 
         let settings = Self::build_base_settings(self.certificate.as_ref())?;
@@ -656,6 +653,7 @@ impl Signer {
             Self::sign_single_bundle(
                 self,
                 bundle,
+                bundle.bundle_dir() == main_bundle_dir.as_path(),
                 &self.provisioning_files,
                 settings.clone(),
                 &entitlements_xml,
@@ -676,6 +674,7 @@ impl Signer {
     fn sign_single_bundle(
         &self,
         bundle: &Bundle,
+        is_main: bool,
         provisioning_files: &[MobileProvision],
         mut settings: SigningSettings<'_>,
         entitlements_xml: &String,
@@ -733,11 +732,11 @@ impl Signer {
         }
 
         if self.options.mode != SignerMode::Adhoc {
-            if self.options.embedding.single_profile {
-                if let Some(ent_path) = &self.options.custom_entitlements {
-                    let ent_bytes = std::fs::read(ent_path)?;
-                    entitlements_xml = String::from_utf8_lossy(&ent_bytes).to_string();
-                }
+            // a custom entitlements file only replaces the main app's entitlements;
+            // extensions and frameworks keep the ones from their own profiles
+            if let Some(ent_path) = self.custom_entitlements_for(is_main) {
+                let ent_bytes = std::fs::read(ent_path)?;
+                entitlements_xml = String::from_utf8_lossy(&ent_bytes).to_string();
             }
             settings.set_entitlements_xml(SettingsScope::Main, entitlements_xml)?;
         }
@@ -745,6 +744,14 @@ impl Signer {
         UnifiedSigner::new(settings).sign_path_in_place(bundle.bundle_dir())?;
 
         Ok(())
+    }
+
+    fn custom_entitlements_for(&self, is_main: bool) -> Option<&std::path::Path> {
+        if is_main {
+            self.options.custom_entitlements.as_deref()
+        } else {
+            None
+        }
     }
 
     fn build_base_settings(

@@ -110,6 +110,20 @@ impl PackageScreen {
                     return Task::none();
                 }
 
+                // Entitlements files dropped here become the custom entitlements.
+                let is_entitlements = path
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        ["plist", "entitlements", "xml"]
+                            .iter()
+                            .any(|known| extension.eq_ignore_ascii_case(known))
+                    });
+                if is_entitlements && path.is_file() {
+                    self.options.custom_entitlements = Some(path);
+                    return Task::none();
+                }
+
                 let is_package = path
                     .extension()
                     .and_then(|extension| extension.to_str())
@@ -550,8 +564,6 @@ impl PackageScreen {
     }
 
     fn view_custom_entitlements(&self) -> Element<'_, Message> {
-        let enabled = self.options.embedding.single_profile;
-
         let ent_name = self
             .options
             .custom_entitlements
@@ -560,20 +572,26 @@ impl PackageScreen {
             .and_then(|n| n.to_str())
             .unwrap_or("No entitlements file");
 
-        let label_color = if enabled {
+        let label_color = if self.options.custom_entitlements.is_some() {
             iced::Color::WHITE
         } else {
             iced::Color::from_rgb(0.5, 0.5, 0.5)
         };
 
         row![
-            text(ent_name).size(12).width(Fill).color(label_color),
+            text(ent_name)
+                .size(12)
+                .width(Fill)
+                .color(label_color)
+                .wrapping(text::Wrapping::WordOrGlyph),
             button(appearance::icon(appearance::PLUS))
-                .on_press_maybe(enabled.then_some(Message::SetCustomEntitlements))
+                .on_press(Message::SetCustomEntitlements)
                 .style(appearance::s_button),
             button(appearance::icon(appearance::MINUS))
                 .on_press_maybe(
-                    (enabled && self.options.custom_entitlements.is_some())
+                    self.options
+                        .custom_entitlements
+                        .is_some()
                         .then_some(Message::ClearCustomEntitlements)
                 )
                 .style(appearance::s_button)
