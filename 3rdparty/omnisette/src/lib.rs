@@ -35,7 +35,7 @@ pub enum AnisetteError {
     ServerError(String),
     #[error("Plist serialization error {0}")]
     PlistError(#[from] plist::Error),
-    #[error("Request Error {0}")]
+    #[error("Request Error {}", describe_reqwest_error(.0))]
     ReqwestError(#[from] reqwest::Error),
     #[cfg(feature = "remote-anisette-v3")]
     #[error("Provisioning socket error {0}")]
@@ -58,6 +58,21 @@ pub enum AnisetteError {
     MissingLibraries,
     #[error("{0}")]
     Anyhow(#[from] anyhow::Error),
+}
+
+/// reqwest's own message hides the cause ("error sending request"); add timeouts and the source chain.
+fn describe_reqwest_error(error: &reqwest::Error) -> String {
+    let mut message = error.to_string();
+    if error.is_timeout() {
+        message.push_str(" (timed out)");
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
 }
 
 pub const DEFAULT_ANISETTE_URL: &str = "https://ani.f1sh.me/";

@@ -200,8 +200,9 @@ fn make_reqwest() -> Result<Client, AnisetteError> {
     Ok(ClientBuilder::new()
         .http1_title_case_headers()
         .danger_accept_invalid_certs(true) // TODO: pin the apple certificate
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
+        // public anisette servers can take 20+ seconds to answer a single request
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(90))
         .build()?)
 }
 
@@ -501,7 +502,10 @@ impl AnisetteClient {
 static LAST_WORKING_URL: Mutex<Option<String>> = Mutex::new(None);
 
 /// One whole attempt against a server (client info, provisioning, headers) may not take longer.
-const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(90);
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Tries per server before moving on, since slow servers often fail only once.
+const TRIES_PER_SERVER: usize = 2;
 
 /// The configured server plus the fallbacks, without duplicates, last working server first.
 fn candidate_urls(primary: &str) -> Vec<String> {
@@ -551,7 +555,10 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
         _skip_provisioning: bool,
     ) -> Result<HashMap<String, String>, AnisetteError> {
         let mut last_error = None;
-        for url in candidate_urls(&self.client_url) {
+        let attempts = candidate_urls(&self.client_url)
+            .into_iter()
+            .flat_map(|url| std::iter::repeat_n(url, TRIES_PER_SERVER));
+        for url in attempts {
             if self.client.as_ref().is_some_and(|client| client.url != url) {
                 self.client = None;
             }
