@@ -64,6 +64,10 @@ pub const DEFAULT_ANISETTE_URL: &str = "https://ani.f1sh.me/";
 
 pub const DEFAULT_ANISETTE_URL_V3: &str = "https://mac-ani.jkcoxson.com";
 
+/// v3 servers tried, in order, when the configured one fails. The v3 protocol keeps
+/// the provisioning state on the client, so switching servers keeps the device identity.
+pub const FALLBACK_ANISETTE_URLS_V3: &[&str] = &["https://ani.sidestore.io"];
+
 #[derive(Clone, Debug)]
 pub struct AnisetteConfiguration {
     anisette_url: String,

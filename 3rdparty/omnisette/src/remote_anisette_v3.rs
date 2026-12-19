@@ -1,6 +1,13 @@
 // Implementing the SideStore Anisette v3 protocol
 
-use std::{collections::HashMap, fs, io::Cursor, path::PathBuf};
+use std::{
+    collections::HashMap,
+    fs,
+    io::Cursor,
+    path::PathBuf,
+    sync::Mutex,
+    time::Duration,
+};
 
 use crate::adi_proxy::LOOKUP_CLIENT_INFO;
 use async_trait::async_trait;
@@ -8,7 +15,7 @@ use base64::Engine;
 use base64::engine::general_purpose;
 use chrono::{DateTime, SubsecRound, Utc};
 use futures_util::{SinkExt, stream::StreamExt};
-use log::debug;
+use log::{debug, warn};
 use plist::{Data, Dictionary};
 use reqwest::{Client, ClientBuilder, RequestBuilder};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -193,6 +200,8 @@ fn make_reqwest() -> Result<Client, AnisetteError> {
     Ok(ClientBuilder::new()
         .http1_title_case_headers()
         .danger_accept_invalid_certs(true) // TODO: pin the apple certificate
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
         .build()?)
 }
 
@@ -488,6 +497,29 @@ impl AnisetteClient {
     }
 }
 
+/// Server that last answered, tried first next time so a dead primary only costs one failed attempt.
+static LAST_WORKING_URL: Mutex<Option<String>> = Mutex::new(None);
+
+/// One whole attempt against a server (client info, provisioning, headers) may not take longer.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The configured server plus the fallbacks, without duplicates, last working server first.
+fn candidate_urls(primary: &str) -> Vec<String> {
+    let normalize = |url: &str| url.trim_end_matches('/').to_string();
+    let mut urls: Vec<String> = Vec::new();
+    let last = LAST_WORKING_URL.lock().ok().and_then(|guard| guard.clone());
+    for url in last
+        .into_iter()
+        .chain(std::iter::once(normalize(primary)))
+        .chain(crate::FALLBACK_ANISETTE_URLS_V3.iter().map(|url| normalize(url)))
+    {
+        if !urls.contains(&url) {
+            urls.push(url);
+        }
+    }
+    urls
+}
+
 pub struct RemoteAnisetteProviderV3 {
     client_url: String,
     client: Option<AnisetteClient>,
@@ -518,8 +550,40 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
         &mut self,
         _skip_provisioning: bool,
     ) -> Result<HashMap<String, String>, AnisetteError> {
+        let mut last_error = None;
+        for url in candidate_urls(&self.client_url) {
+            if self.client.as_ref().is_some_and(|client| client.url != url) {
+                self.client = None;
+            }
+            let attempt = tokio::time::timeout(ATTEMPT_TIMEOUT, self.headers_from(url.clone())).await;
+            match attempt {
+                Ok(Ok(headers)) => {
+                    if let Ok(mut guard) = LAST_WORKING_URL.lock() {
+                        *guard = Some(url);
+                    }
+                    return Ok(headers);
+                }
+                Ok(Err(err)) => {
+                    warn!("Anisette server {url} failed: {err}");
+                    last_error = Some(err);
+                }
+                Err(_) => {
+                    warn!("Anisette server {url} timed out");
+                    last_error = Some(AnisetteError::Anyhow(anyhow::anyhow!(
+                        "anisette server {url} timed out"
+                    )));
+                }
+            }
+            self.client = None;
+        }
+        Err(last_error.unwrap_or(AnisetteError::Misc))
+    }
+}
+
+impl RemoteAnisetteProviderV3 {
+    async fn headers_from(&mut self, url: String) -> Result<HashMap<String, String>, AnisetteError> {
         if self.client.is_none() {
-            self.client = Some(AnisetteClient::new(self.client_url.clone()).await?);
+            self.client = Some(AnisetteClient::new(url).await?);
         }
         let client = self.client.as_ref().unwrap();
 
