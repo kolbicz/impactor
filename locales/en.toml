@@ -84,6 +84,8 @@ settings_workflow = "After installation:"
 settings_remember_last_ipa = "Remember last IPA"
 settings_auto_return = "Return automatically after a successful install"
 settings_reset_tweaks = "Reset tweaks when loading a new IPA"
+settings_reset_adi = "Reset Anisette Data"
+settings_reset_adi_done = "Anisette data reset, sign in again"
 no_device = "No Device"
 this_mac = "This Mac"
 

@@ -35,6 +35,7 @@ pub enum Message {
     ToggleAutoReturn(bool),
     ToggleResetTweaks(bool),
     SelectLocale(Option<String>),
+    ResetAnisetteData,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +73,7 @@ impl std::fmt::Display for LocaleChoice {
 pub struct SettingsScreen {
     teams: HashMap<String, Vec<Team>>,
     loading_teams: Option<String>,
+    anisette_reset: bool,
 }
 
 impl SettingsScreen {
@@ -79,6 +81,7 @@ impl SettingsScreen {
         Self {
             teams: HashMap::new(),
             loading_teams: None,
+            anisette_reset: false,
         }
     }
 
@@ -101,6 +104,26 @@ impl SettingsScreen {
             Message::ToggleResetTweaks(_) => Task::none(),
             Message::SelectTeam(_, _) => Task::none(),
             Message::SelectLocale(_) => Task::none(),
+            Message::ResetAnisetteData => {
+                // Removes the device identity of every anisette server (state.plist and the
+                // fallbacks' state-<host>.plist); the next sign-in provisions a fresh one.
+                let data_path = crate::defaults::get_data_path();
+                if let Ok(entries) = std::fs::read_dir(&data_path) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        if name == "state.plist"
+                            || (name.starts_with("state-") && name.ends_with(".plist"))
+                        {
+                            if let Err(err) = std::fs::remove_file(entry.path()) {
+                                log::error!("Failed to remove {name}: {err}");
+                            }
+                        }
+                    }
+                }
+                self.anisette_reset = true;
+                Task::none()
+            }
             _ => Task::none(),
         }
     }
@@ -313,6 +336,22 @@ impl SettingsScreen {
                 );
         }
 
-        buttons.align_y(Alignment::Center).into()
+        let reset_label = if self.anisette_reset {
+            t!("settings_reset_adi_done")
+        } else {
+            t!("settings_reset_adi")
+        };
+        let mut reset_button = button(appearance::icon_text(appearance::MINUS, reset_label, None))
+            .style(appearance::s_button);
+        if !self.anisette_reset {
+            reset_button = reset_button.on_press(Message::ResetAnisetteData);
+        }
+
+        column![
+            buttons.align_y(Alignment::Center),
+            reset_button
+        ]
+        .spacing(appearance::THEME_PADDING)
+        .into()
     }
 }

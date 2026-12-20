@@ -498,7 +498,7 @@ impl AnisetteClient {
     }
 }
 
-/// Server that last answered, tried first next time so a dead primary only costs one failed attempt.
+/// Fallback server that last answered, tried right after the configured server.
 static LAST_WORKING_URL: Mutex<Option<String>> = Mutex::new(None);
 
 /// One whole attempt against a server (client info, provisioning, headers) may not take longer.
@@ -507,14 +507,14 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(180);
 /// Tries per server before moving on, since slow servers often fail only once.
 const TRIES_PER_SERVER: usize = 2;
 
-/// The configured server plus the fallbacks, without duplicates, last working server first.
+/// The configured server first (it is the one Apple's sign-in accepts best, so use it as soon as it
+/// is back), then the fallback that last worked, then the other fallbacks; without duplicates.
 fn candidate_urls(primary: &str) -> Vec<String> {
     let normalize = |url: &str| url.trim_end_matches('/').to_string();
     let mut urls: Vec<String> = Vec::new();
     let last = LAST_WORKING_URL.lock().ok().and_then(|guard| guard.clone());
-    for url in last
-        .into_iter()
-        .chain(std::iter::once(normalize(primary)))
+    for url in std::iter::once(normalize(primary))
+        .chain(last)
         .chain(crate::FALLBACK_ANISETTE_URLS_V3.iter().map(|url| normalize(url)))
     {
         if !urls.contains(&url) {
@@ -528,6 +528,8 @@ pub struct RemoteAnisetteProviderV3 {
     client_url: String,
     client: Option<AnisetteClient>,
     pub state: Option<AnisetteState>,
+    /// Server whose identity `state` holds; each server has its own.
+    state_url: Option<String>,
     configuration_path: PathBuf,
     serial: String,
 }
@@ -542,6 +544,7 @@ impl RemoteAnisetteProviderV3 {
             client_url: url,
             client: None,
             state: None,
+            state_url: None,
             configuration_path,
             serial,
         }
@@ -588,15 +591,37 @@ impl AnisetteHeadersProvider for RemoteAnisetteProviderV3 {
 }
 
 impl RemoteAnisetteProviderV3 {
+    /// The configured server keeps the classic `state.plist`; fallbacks get `state-<host>.plist`.
+    fn state_file_name(&self, url: &str) -> String {
+        if url.trim_end_matches('/') == self.client_url.trim_end_matches('/') {
+            return "state.plist".to_string();
+        }
+        let host: String = url
+            .trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .trim_end_matches('/')
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' })
+            .collect();
+        format!("state-{host}.plist")
+    }
+
     async fn headers_from(&mut self, url: String) -> Result<HashMap<String, String>, AnisetteError> {
         if self.client.is_none() {
-            self.client = Some(AnisetteClient::new(url).await?);
+            self.client = Some(AnisetteClient::new(url.clone()).await?);
         }
         let client = self.client.as_ref().unwrap();
 
         fs::create_dir_all(&self.configuration_path)?;
 
-        let config_path = self.configuration_path.join("state.plist");
+        // Each server keeps its own device identity. Using one identity through servers
+        // that report different Macs makes Apple distrust the device (sessions end with
+        // error 1100).
+        let config_path = self.configuration_path.join(self.state_file_name(&url));
+        if self.state_url.as_deref() != Some(url.as_str()) {
+            self.state = None;
+            self.state_url = Some(url.clone());
+        }
         if self.state.is_none() {
             self.state = Some(if let Ok(text) = plist::from_file(&config_path) {
                 text
@@ -634,6 +659,20 @@ mod tests {
     use crate::remote_anisette_v3::RemoteAnisetteProviderV3;
     use crate::{AnisetteError, DEFAULT_ANISETTE_URL_V3};
     use log::info;
+
+    #[test]
+    fn each_server_has_its_own_state_file() {
+        let provider = RemoteAnisetteProviderV3::new(
+            "https://mac-ani.jkcoxson.com/".to_string(),
+            "anisette_test".into(),
+            "0".to_string(),
+        );
+        assert_eq!(provider.state_file_name("https://mac-ani.jkcoxson.com"), "state.plist");
+        assert_eq!(
+            provider.state_file_name("https://ani.sidestore.io"),
+            "state-ani.sidestore.io.plist"
+        );
+    }
 
     #[test]
     fn recognizes_provisioning_timeout() {
