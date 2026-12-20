@@ -12,6 +12,30 @@ pub struct AnisetteData {
     pub config: AnisetteConfiguration,
 }
 
+/// The app Impactor's Apple requests identify as.
+const CLIENT_INFO_APP: &str = "com.apple.AuthKit/1 (com.apple.akd/1.0)";
+
+/// Turns an anisette source's `<model> <os;version;build> <app>` into what Apple's sign-in
+/// server accepts: the app field becomes [`CLIENT_INFO_APP`], and the OS name `macOS`
+/// becomes `Mac OS X`. Apple answers a sign-in from `macOS` with a bare HTTP 503, and both
+/// this Mac's AuthKit and the anisette servers report `macOS`.
+/// A string of another shape is passed through unchanged.
+fn normalize_client_info(client_info: &str) -> String {
+    let fields: Vec<&str> = client_info
+        .split('<')
+        .skip(1)
+        .filter_map(|part| part.split_once('>').map(|(field, _)| field))
+        .collect();
+    let [model, os, _app] = fields.as_slice() else {
+        return client_info.to_owned();
+    };
+    let os = match os.split_once(';') {
+        Some((name, rest)) if name.eq_ignore_ascii_case("macOS") => format!("Mac OS X;{rest}"),
+        _ => (*os).to_owned(),
+    };
+    format!("<{model}> <{os}> <{CLIENT_INFO_APP}>")
+}
+
 impl AnisetteData {
     pub async fn new(config: AnisetteConfiguration) -> Result<Self, Error> {
         let mut b = AnisetteHeaders::get_anisette_headers_provider(config.clone())?;
@@ -53,14 +77,7 @@ impl AnisetteData {
 
         if client_info {
             let client_info = match old_client_info {
-                Some(v) => {
-                    let temp = v.as_str();
-
-                    temp.replace(
-                        temp.split('<').nth(3).unwrap().split('>').nth(0).unwrap(),
-                        "com.apple.AuthKit/1 (com.apple.akd/1.0)",
-                    )
-                }
+                Some(v) => normalize_client_info(&v),
                 None => {
                     return headers;
                 }
@@ -103,5 +120,46 @@ impl AnisetteData {
             .find(|(name, _)| name.eq_ignore_ascii_case(header))
             .map(|(_, value)| value)
             .ok_or(Error::DeveloperSessionRequestFailed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_client_info;
+
+    #[test]
+    fn renames_macos_from_this_macs_authkit() {
+        assert_eq!(
+            normalize_client_info("<Mac15,4> <macOS;15.8.3;24H241> <com.apple.AuthKit/1 ((null)/1.0)>"),
+            "<Mac15,4> <Mac OS X;15.8.3;24H241> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        );
+    }
+
+    #[test]
+    fn renames_macos_from_anisette_servers() {
+        assert_eq!(
+            normalize_client_info(
+                "<MacBookPro13,2> <macOS;13.1;22C65> <com.apple.AuthKit/1 (com.apple.dt.Xcode/3594.4.19)>"
+            ),
+            "<MacBookPro13,2> <Mac OS X;13.1;22C65> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        );
+    }
+
+    #[test]
+    fn keeps_other_os_names() {
+        assert_eq!(
+            normalize_client_info("<MacBookPro15,1> <Mac OS X;10.15.2;19C57> <com.apple.AuthKit/1 (x/1)>"),
+            "<MacBookPro15,1> <Mac OS X;10.15.2;19C57> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        );
+        assert_eq!(
+            normalize_client_info("<PC> <Windows;6.2(0,0);9200> <com.apple.AuthKitWin/1 (com.apple.iCloud/7.21)>"),
+            "<PC> <Windows;6.2(0,0);9200> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        );
+    }
+
+    #[test]
+    fn passes_unexpected_shapes_through() {
+        assert_eq!(normalize_client_info("garbage"), "garbage");
+        assert_eq!(normalize_client_info("<a> <b>"), "<a> <b>");
     }
 }
