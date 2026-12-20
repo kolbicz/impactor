@@ -120,6 +120,7 @@ progress_saving_for_refresh = "Für die Aktualisierung wird gespeichert..."
 progress_error = "Fehler"
 save_package_as = "Paket speichern unter"
 
+login_session_expired = "Deine Apple-Sitzung ist abgelaufen. Bitte melde dich erneut an."
 login_only_set_to_fruit = "Deine Apple ID wird verwendet um apps zu installieren. Die Daten werden nur an Apple gesendet."
 login_email = "Email:"
 login_password = "Password:"

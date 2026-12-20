@@ -120,6 +120,7 @@ progress_saving_for_refresh = "Saving for refresh..."
 progress_error = "Error"
 save_package_as = "Save Package As"
 
+login_session_expired = "Your Apple session has expired. Please sign in again."
 login_only_set_to_fruit = "Your Apple ID is used to sign and install apps. Credentials sent only to Apple."
 login_email = "Email:"
 login_password = "Password:"

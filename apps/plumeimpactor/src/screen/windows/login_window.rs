@@ -83,6 +83,15 @@ impl LoginWindow {
         )
     }
 
+    /// Login window for an account whose Apple session expired: the email is filled in
+    /// and the message explains why the user has to sign in again.
+    pub fn new_for_expired_session(email: String) -> (Self, Task<Message>) {
+        let (mut login_window, task) = Self::new();
+        login_window.email = email;
+        login_window.login_error = Some(t!("login_session_expired").to_string());
+        (login_window, task)
+    }
+
     pub fn window_id(&self) -> Option<window::Id> {
         self.window_id
     }

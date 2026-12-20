@@ -109,6 +109,13 @@ pub struct Impactor {
     last_installer: Option<package::PackageScreen>,
 }
 
+/// Apple answers requests made with an expired session token with result code 1100
+/// ("Your session has expired. Please log in."); plume_core formats that as
+/// "Developer API error 1100 (...)".
+fn is_session_expired(error: &str) -> bool {
+    error.contains("Developer API error 1100 ")
+}
+
 fn same_device_identity(first: &Device, second: &Device) -> bool {
     if first.device_id != 0 && second.device_id != 0 && first.device_id == second.device_id {
         return true;
@@ -546,6 +553,10 @@ impl Impactor {
                     ) {
                         self.login_windows.remove(&id);
                         self.account_store = Some(Self::init_account_store_sync());
+                        if !matches!(msg, login_window::Message::LoginSuccess(_)) {
+                            // a cancelled login must not start the install on a later login
+                            self.pending_installation = false;
+                        }
 
                         if let ImpactorScreen::Settings(_) = self.current_screen {
                             self.current_screen =
@@ -875,6 +886,11 @@ impl Impactor {
                 if let ImpactorScreen::Progress(ref mut screen) = self.current_screen {
                     match msg {
                         progress::Message::Back => Task::done(Message::PreviousScreen),
+                        progress::Message::InstallationProgress(update)
+                            if update.progress == -1 && is_session_expired(&update.status) =>
+                        {
+                            self.prompt_sign_in_after_expired_session()
+                        }
                         progress::Message::InstallationProgress(update)
                             if update.progress == -1 =>
                         {
@@ -1324,6 +1340,34 @@ impl Impactor {
         }
     }
 
+    /// Apple ended the saved session: go back to the installer and ask the user to sign
+    /// in again; the installation restarts by itself after a successful sign-in.
+    fn prompt_sign_in_after_expired_session(&mut self) -> Task<Message> {
+        let email = self
+            .account_store
+            .as_ref()
+            .and_then(|store| store.selected_account())
+            .map(|account| account.email().clone())
+            .unwrap_or_default();
+
+        if let Some(installer) = self.last_installer.clone() {
+            self.current_screen = ImpactorScreen::Installer(installer);
+            self.pending_installation = true;
+        } else {
+            self.navigate_to_screen(ImpactorScreenType::Main);
+        }
+
+        // one sign-in window is enough; bring the open one forward instead of adding another
+        if let Some(id) = self.login_windows.keys().next().copied() {
+            return window::gain_focus(id);
+        }
+
+        let (login_window, task) = login_window::LoginWindow::new_for_expired_session(email);
+        let id = login_window.window_id().unwrap();
+        self.login_windows.insert(id, login_window);
+        task.map(move |msg| Message::LoginWindowMessage(id, msg))
+    }
+
     fn start_installation_task(&mut self) -> Task<Message> {
         if let ImpactorScreen::Installer(installer) = &mut self.current_screen {
             let package = match installer.reload_selected_package() {
@@ -1431,5 +1475,19 @@ impl Impactor {
                 .find(|device| self.device_is_enabled(device))
                 .cloned();
         }
+    }
+}
+
+#[cfg(test)]
+mod session_expired_tests {
+    use super::is_session_expired;
+
+    #[test]
+    fn recognizes_the_expired_session_error() {
+        assert!(is_session_expired(
+            "Error: Developer API error 1100 (HTTP Some(200)): Your session has expired. Please log in. [URL: https://developerservices2.apple.com/services/QH65B2/listTeams.action]"
+        ));
+        assert!(!is_session_expired("Error: Developer API error 11000 (HTTP Some(200)): other"));
+        assert!(!is_session_expired("Error: Developer API error 7460 (HTTP Some(200)): other"));
     }
 }
