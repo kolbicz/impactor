@@ -30,8 +30,13 @@ pub enum Error {
         http_code: Option<u16>,
         message: String,
     },
-    #[error("HTTP request error {status} attempting to connect to {url}")]
-    GeneralHttpError { url: String, status: u16 },
+    #[error("HTTP request error {status} attempting to connect to {url}{}", detail_suffix(.detail))]
+    GeneralHttpError {
+        url: String,
+        status: u16,
+        /// Short, tag-free excerpt of the response body: Apple sometimes says why it refused.
+        detail: String,
+    },
     #[error("Request to developer session failed")]
     DeveloperSessionRequestFailed,
     #[error("Authentication SRP error {0}: {1}")]
@@ -103,4 +108,42 @@ pub fn client() -> Result<reqwest::Client, Error> {
         .build()?;
 
     Ok(client)
+}
+
+fn detail_suffix(detail: &str) -> String {
+    if detail.is_empty() {
+        String::new()
+    } else {
+        format!(" ({detail})")
+    }
+}
+
+/// The readable text of an HTTP error body: markup removed, whitespace collapsed, at most 200 chars.
+pub(crate) fn response_excerpt(body: &str) -> String {
+    let mut text = String::new();
+    let mut in_tag = false;
+    for c in body.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => {
+                in_tag = false;
+                text.push(' ');
+            }
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(200).collect()
+}
+
+#[cfg(test)]
+mod response_excerpt_tests {
+    use super::response_excerpt;
+
+    #[test]
+    fn strips_markup_and_collapses_whitespace() {
+        let body = "<html>\n<head><title>503 Service Unavailable</title></head>\n<body>  busy </body></html>";
+        assert_eq!(response_excerpt(body), "503 Service Unavailable busy");
+    }
 }

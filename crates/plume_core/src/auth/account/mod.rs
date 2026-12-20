@@ -17,9 +17,12 @@ pub async fn parse_response(
     let res = res?;
     let status = res.status();
     if !status.is_success() {
+        let url = res.url().to_string();
+        let body = res.text().await.unwrap_or_default();
         return Err(Error::GeneralHttpError {
-            url: res.url().to_string(),
+            url,
             status: status.as_u16(),
+            detail: crate::response_excerpt(&body),
         });
     }
 
