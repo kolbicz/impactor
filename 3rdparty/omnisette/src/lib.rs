@@ -15,6 +15,9 @@ pub mod adi_proxy;
 pub mod anisette_headers_provider;
 pub mod store_services_core;
 
+#[cfg(target_os = "macos")]
+pub mod aos_kit;
+
 #[cfg(feature = "remote-anisette-v3")]
 pub mod remote_anisette_v3;
 
@@ -56,6 +59,8 @@ pub enum AnisetteError {
     Misc,
     #[error("Missing Libraries")]
     MissingLibraries,
+    #[error("This Mac's anisette is unavailable: {0}")]
+    LocalAnisetteUnavailable(String),
     #[error("{0}")]
     Anyhow(#[from] anyhow::Error),
 }
@@ -161,6 +166,25 @@ impl AnisetteHeaders {
     pub fn get_anisette_headers_provider(
         configuration: AnisetteConfiguration,
     ) -> Result<AnisetteHeadersProviderRes, AnisetteError> {
+        // On a Mac, this machine's own anisette (from Apple's frameworks) is accepted for
+        // new sign-ins; the servers stay as fallback if it ever fails.
+        #[cfg(all(target_os = "macos", feature = "remote-anisette-v3"))]
+        match aos_kit::AOSKitAnisetteProvider::new() {
+            Ok(local) => {
+                return Ok(AnisetteHeadersProviderRes::local(Box::new(
+                    MacAnisetteProvider {
+                        local,
+                        remote: remote_anisette_v3::RemoteAnisetteProviderV3::new(
+                            configuration.anisette_url_v3,
+                            configuration.configuration_path.clone(),
+                            configuration.macos_serial.clone(),
+                        ),
+                    },
+                )));
+            }
+            Err(error) => log::warn!("{error}; using anisette servers"),
+        }
+
         // TODO: handle Err because it will just go to remote anisette and not tell the user anything
         if let Ok(ssc_anisette_headers_provider) =
             AnisetteHeaders::get_ssc_anisette_headers_provider(configuration.clone())
@@ -191,6 +215,30 @@ impl AnisetteHeaders {
         Ok(AnisetteHeadersProviderRes::local(Box::new(
             ADIProxyAnisetteProvider::new(ssc_adi_proxy, config_path.to_path_buf())?,
         )))
+    }
+}
+
+/// This Mac's anisette, falling back to the remote servers when it fails.
+#[cfg(all(target_os = "macos", feature = "remote-anisette-v3"))]
+struct MacAnisetteProvider {
+    local: aos_kit::AOSKitAnisetteProvider,
+    remote: remote_anisette_v3::RemoteAnisetteProviderV3,
+}
+
+#[cfg(all(target_os = "macos", feature = "remote-anisette-v3"))]
+#[async_trait::async_trait]
+impl AnisetteHeadersProvider for MacAnisetteProvider {
+    async fn get_anisette_headers(
+        &mut self,
+        skip_provisioning: bool,
+    ) -> Result<std::collections::HashMap<String, String>, AnisetteError> {
+        match self.local.get_anisette_headers(skip_provisioning).await {
+            Ok(headers) => Ok(headers),
+            Err(error) => {
+                log::warn!("{error}; using anisette servers");
+                self.remote.get_anisette_headers(skip_provisioning).await
+            }
+        }
     }
 }
 
